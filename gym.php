@@ -1,139 +1,351 @@
 <?php
 /*
-	File:		gym.php
-	Created: 	4/5/2016 at 12:07AM Eastern Time
-	Info: 		Allows players to train their stats at the cost of
-				will and energy. Players can replenish their energy
-				at the Secondary Curreny Temple, and will can be
-				increased by buying new estates.
-	Author:		TheMasterGeneral
-	Website: 	https://github.com/MasterGeneral156/chivalry-engine
+	File:		gym_redesigned.php
+	Created: 	Complete gym redesign with better UI
+	Info: 		Modern training interface with improved layout
 */
-$multi = 1.0;
 $macropage = ('gym.php');
+
+// Prevent caching of this page
+header('Cache-Control: no-cache, no-store, must-revalidate');
+header('Pragma: no-cache');
+header('Expires: 0');
+
 require("globals.php");
-$energy = $api->UserInfoGet($userid, 'energy', true);
-$will = $api->UserInfoGet($userid, 'will', true);
-//User is in the infirmary
-if ($api->UserStatus($ir['userid'], 'infirmary')) {
-	alert("danger", "Unconscious!", "You cannot train while you're in the infirmary.", true, 'index.php');
-	die($h->endpage());
+require_once("includes/vip-benefits.php");
+
+// Initialize VIP benefits
+$vipBenefits = getVIPBenefits($db, $userid);
+
+// Check restrictions
+if ($api->user->inInfirmary($ir['userid'])) {
+    alert("danger", "Unconscious!", "You cannot train while you're in the infirmary.", true, 'index.php');
+    die($h->endpage());
 }
-//User is in the dungeon.
-if ($api->UserStatus($ir['userid'], 'dungeon')) {
-	alert("danger", "Locked Up!", "You cannot train while you're in the dungeon.", true, 'index.php');
-	die($h->endpage());
+
+if ($api->user->inDungeon($ir['userid'])) {
+    alert("danger", "Locked Up!", "You cannot train while you're in the dungeon.", true, 'index.php');
+    die($h->endpage());
 }
-//Convert POST values to Stat Names.
-$statnames = array("Strength" => "strength", "Agility" => "agility", "Guard" => "guard", "Labor" => "labor", "All" => "all");
-//Training amount is not set, so set to 0.
-if (!isset($_GET["amnt"])) {
-	$_GET["amnt"] = 0;
+
+$statnames = array("Strength" => "strength", "Agility" => "agility", "Guard" => "guard", "Labor" => "labor");
+
+// Process training if submitted
+if (isset($_POST["stat"]) && isset($_POST["amnt"])) {
+    $amnt = filter_input(INPUT_POST, 'amnt', FILTER_SANITIZE_NUMBER_INT) ?: 0;
+    
+    if (!isset($statnames[$_POST['stat']])) {
+        alert("danger", "Error!", "Invalid stat selected.", true, 'gym.php');
+        die($h->endpage());
+    }
+    
+    if (!isset($_POST['verf']) || !checkCSRF('gym_train', stripslashes($_POST['verf']))) {
+        alert('danger', "Security Error!", "Session expired. Please try again.", true, 'gym.php');
+        die($h->endpage());
+    }
+    
+    $stat = $statnames[$_POST['stat']];
+    
+    if ($amnt > $ir['energy']) {
+        alert("danger", "Not Enough Energy!", "You need more energy to train that much.", false);
+    } else {
+        // Store energy before training
+        $energyBefore = $ir['energy'];
+        $dbEnergyBefore = $db->fetch_single($db->query("SELECT `energy` FROM `users` WHERE `userid` = {$userid}"));
+        
+        $gain = $api->user->train($userid, $_POST['stat'], $amnt);
+        
+        // Apply VIP training bonus
+        $originalGain = $gain;
+        $gain = $vipBenefits->applyTrainingBonus($gain);
+        $bonus = $gain - $originalGain;
+        
+        // Fetch the actual energy from database after train() function
+        $actualEnergy = $db->fetch_single($db->query("SELECT `energy` FROM `users` WHERE `userid` = {$userid}"));
+        
+        $NewStatAmount = $ir[$stat] + $gain;
+        $EnergyLeft = $actualEnergy; // Use the actual energy from database
+        
+        // Update local variable
+        $ir['energy'] = $EnergyLeft;
+        $ir[$stat] = $NewStatAmount;
+        
+        // Debug logging
+        error_log("GYM DEBUG: Before training - Session energy: {$energyBefore}, DB energy: {$dbEnergyBefore}");
+        error_log("GYM DEBUG: After training - DB energy: {$actualEnergy}, Amount used: {$amnt}");
+        
+        // Log VIP benefit usage if bonus was applied
+        // Commented out until table is created
+        // if ($bonus > 0) {
+        //     $vipBenefits->logBenefitUsage('training_bonus', $bonus);
+        // }
+        
+        $message = "You gained <strong>{$gain}</strong> " . constant("stat_" . $stat) . "! Energy: {$energyBefore} → {$EnergyLeft} (Used: {$amnt})";
+        if ($bonus > 0) {
+            $message .= " <span class='text-warning'><i class='fas fa-crown'></i> VIP Bonus: +{$bonus}</span>";
+        }
+        
+        // Debug: Check if energy was actually deducted
+        if ($energyBefore == $EnergyLeft) {
+            $message .= "<br><span class='text-danger'>Warning: Energy was not deducted!</span>";
+        }
+        
+        alert('success', "Training Complete!", $message, false);
+    }
 }
-$townMulti = $db->fetch_single($db->query("SELECT `town_gym_percent` FROM `town` WHERE `town_id` = {$ir['location']}"));
-$multi *= ($townMulti / 100);
-$_GET["amnt"] = abs($_GET["amnt"]);
-echo "<h3>🎽 {$ir['town_name']} Gym</h3>";
-if ((isset($_GET['daybonus'])) && (!userHasEffect($userid, effect_daily_gym_bonus))) {
-	$bonus = Random(1, 25);
-	userGiveEffect($userid, effect_daily_gym_bonus, getNextDayReset() - time(), $bonus);
-	alert('success', "", "You have received a {$bonus}% training bonus for the day.", false);
-}
-if (!userHasEffect($userid, effect_daily_gym_bonus))
-	alert('warning', "", "It appears you have not redeemed your Daily Gym Bonus for the day.", true, "?daybonus", "Redeem Bonus");
-else
-	alert('primary', "", "You are currently receiving a " . returnEffectMultiplier($userid, effect_daily_gym_bonus) . "% training boost for the next " . TimeUntil_Parse(returnEffectDone($userid, effect_daily_gym_bonus)) . ".", false);
-echo "<div id='gymsuccess'></div>";
-//Small logic to keep the last trained stat selected.
-if (!isset($str_select)) {
-	$str_select = '';
-}
-if (!isset($agl_select)) {
-	$agl_select = '';
-}
-if (!isset($grd_select)) {
-	$grd_select = '';
-}
-if (!isset($lab_select)) {
-	$lab_select = '';
-}
-if (!isset($all_select)) {
-	$all_select = '';
-}
-if (isset($_COOKIE['lastTrainedStat'])) {
-	if ($_COOKIE['lastTrainedStat'] == "strength")
-		$str_select = 'selected';
-	elseif ($_COOKIE['lastTrainedStat'] == "agility")
-		$agl_select = 'selected';
-	elseif ($_COOKIE['lastTrainedStat'] == "guard")
-		$grd_select = 'selected';
-	elseif ($_COOKIE['lastTrainedStat'] == "labor")
-		$lab_select = 'selected';
-	elseif ($_COOKIE['lastTrainedStat'] == "all")
-		$all_select = 'selected';
-}
-//Grab the user's stat ranks.
-$ir['strank'] = get_rank($ir['strength'], 'strength');
-$ir['agirank'] = get_rank($ir['agility'], 'agility');
-$ir['guarank'] = get_rank($ir['guard'], 'guard');
-$ir['labrank'] = get_rank($ir['labor'], 'labor');
-$ir['all_four'] = ($ir['labor'] + $ir['strength'] + $ir['agility'] + $ir['guard']);
-$ir['af_rank'] = get_rank($ir['all_four'], 'all');
-echo "Choose the stat you wish to train, and enter how many times you wish to train it. You can train up to <span id='trainTimesTotal'>" . number_format($ir['energy']) . "</span> times.<br />
-At the {$ir['town_name']} Gym, you'll earn stats at " . number_format($multi * 100) . "% efficiency.
-<form method='post' id='gymTrainNorm'>
-	<div class='card'>
-		<div class='card-body'>
-			<div class='row'>
-				<div class='col-12 col-sm-3 col-lg-2'>
-					<b>Stat</b>
-				</div>
-				<div class='col-12 col-sm-9 col-lg-10'>
-					<select type='dropdown' name='stat' class='form-control'>
-						<option {$str_select} value='Strength'>
-							Strength (Have " . number_format($ir['strength']) . "; Ranked: {$ir['strank']})
-						</option>
-						<option {$agl_select} value='Agility'>
-							Agility (Have " . number_format($ir['agility']) . "; Ranked: {$ir['agirank']})
-						</option>
-						<option {$grd_select} value='Guard'>
-							Guard (Have " . number_format($ir['guard']) . "; Ranked: {$ir['guarank']})
-						</option>
-						<option {$lab_select} value='Labor'>
-							Labor (Have " . number_format($ir['labor']) . "; Ranked: {$ir['labrank']})
-						</option>
-						<option {$all_select} value='All'>
-							All Four (Have " . number_format($ir['all_four']) . "; Ranked: {$ir['af_rank']})
-						</option>
-					</select>
-				</div>
-			</div>
-			<div class='row'>
-				<div class='col-12 col-sm-3 col-lg-2'>
-					<b>Energy</b>
-				</div>
-				<div class='col-12 col-sm-9 col-lg-10'>
-					<input type='number' class='form-control' min='1' max='{$ir['energy']}' name='amnt' value='{$ir['energy']}' id='trainTimes' /><br />
-				</div>
-			</div>
-			<div class='row'>
-				<div class='col-12 col-sm-6 col-md-2 col-lg-6 col-xl-2'>
-					<input type='submit' class='btn btn-success btn-block' value='Train' id='trainNorm' /><br />
-				</div>
-				<div class='col-12 col-sm-6 col-md-4 col-lg-6 col-xl-4'>
-					<a href='#' class='btn btn-primary btn-block' id='gymRefillEnergy'>Refill Energy (<span id='gymEnergy'>{$energy}</span>%)</a><br />
-				</div>
-				<div class='col-12 col-sm-6 col-md-4 col-lg-6 col-xl-4'>
-					<a href='#' class='btn btn-primary btn-block'id='gymRefillWill'>Regen Will (<span id='gymWill'>{$will}</span>%)</a><br />
-				</div>
-				<div class='col-12 col-sm-6 col-md-2 col-lg-6 col-xl-2'>
-					<a href='#' class='btn btn-secondary btn-block'id='gymFillWill'>Fill Will</a><br />
-				</div>
-			</div>
-		</div>
-	</div>
-</form>";
-if ($ir['vip_days'] > 0)
-	if (getCurrentUserPref('enableMusic', 'true'))
-		$sound->playBGM('traintrance');
+
+// Debug: Check initial energy value
+$dbEnergy = $db->fetch_single($db->query("SELECT `energy` FROM `users` WHERE `userid` = {$userid}"));
+error_log("GYM PAGE LOAD: userid={$userid}, \$ir['energy']={$ir['energy']}, DB energy={$dbEnergy}, maxenergy={$ir['maxenergy']}");
+
+// Calculate percentages and stats
+$energyPercent = round($ir['energy'] / $ir['maxenergy'] * 100);
+$hpPercent = round($ir['hp'] / $ir['maxhp'] * 100);
+$willPercent = round($ir['will'] / $ir['maxwill'] * 100);
+$bravePercent = round($ir['brave'] / $ir['maxbrave'] * 100);
+
+// Get stat rankings
+$strengthRank = getRank($ir['strength'], 'strength');
+$agilityRank = getRank($ir['agility'], 'agility');
+$guardRank = getRank($ir['guard'], 'guard');
+$laborRank = getRank($ir['labor'], 'labor');
+?>
+<!-- Load optimized gym styles -->
+<link rel="stylesheet" href="css/gym.css">
+
+<div class="gym-container">
+    <!-- Hero Section -->
+    <div class="gym-hero">
+        <h1><i class="fas fa-dumbbell"></i> Training Facility</h1>
+        <p>Push your limits and become stronger!</p>
+    </div>
+
+    <!-- Resource Overview -->
+    <div class="resource-grid">
+        <div class="resource-card">
+            <div class="resource-header">
+                <div>
+                    <div class="resource-label">Energy Available</div>
+                    <div class="resource-value"><?php echo number_format($ir['energy']); ?>/<?php echo number_format($ir['maxenergy']); ?></div>
+                </div>
+                <div class="resource-icon energy">
+                    <i class="fas fa-bolt"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar energy" style="width: <?php echo $energyPercent; ?>%;"></div>
+            </div>
+        </div>
+
+        <div class="resource-card">
+            <div class="resource-header">
+                <div>
+                    <div class="resource-label">Health Points</div>
+                    <div class="resource-value"><?php echo number_format($ir['hp']); ?>/<?php echo number_format($ir['maxhp']); ?></div>
+                </div>
+                <div class="resource-icon health">
+                    <i class="fas fa-heart"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar health" style="width: <?php echo $hpPercent; ?>%;"></div>
+            </div>
+        </div>
+
+        <div class="resource-card">
+            <div class="resource-header">
+                <div>
+                    <div class="resource-label">Willpower</div>
+                    <div class="resource-value"><?php echo number_format($ir['will']); ?>/<?php echo number_format($ir['maxwill']); ?></div>
+                </div>
+                <div class="resource-icon will">
+                    <i class="fas fa-brain"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar will" style="width: <?php echo $willPercent; ?>%;"></div>
+            </div>
+        </div>
+
+        <div class="resource-card">
+            <div class="resource-header">
+                <div>
+                    <div class="resource-label">Bravery</div>
+                    <div class="resource-value"><?php echo number_format($ir['brave']); ?>/<?php echo number_format($ir['maxbrave']); ?></div>
+                </div>
+                <div class="resource-icon brave">
+                    <i class="fas fa-shield-alt"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar brave" style="width: <?php echo $bravePercent; ?>%;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Stats Showcase -->
+    <div class="stats-showcase">
+        <div class="stat-showcase-card strength">
+            <div class="stat-header">
+                <div class="stat-info">
+                    <h3><?php echo constant("stat_strength"); ?></h3>
+                    <div class="stat-value"><?php echo number_format($ir['strength']); ?></div>
+                    <span class="stat-rank">Rank #<?php echo $strengthRank; ?></span>
+                </div>
+                <div class="stat-icon-large strength">
+                    <i class="fas fa-fist-raised"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar strength" style="width: <?php echo min(100, $ir['strength'] / 1000 * 100); ?>%;"></div>
+            </div>
+        </div>
+
+        <div class="stat-showcase-card agility">
+            <div class="stat-header">
+                <div class="stat-info">
+                    <h3><?php echo constant("stat_agility"); ?></h3>
+                    <div class="stat-value"><?php echo number_format($ir['agility']); ?></div>
+                    <span class="stat-rank">Rank #<?php echo $agilityRank; ?></span>
+                </div>
+                <div class="stat-icon-large agility">
+                    <i class="fas fa-running"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar agility" style="width: <?php echo min(100, $ir['agility'] / 1000 * 100); ?>%;"></div>
+            </div>
+        </div>
+
+        <div class="stat-showcase-card guard">
+            <div class="stat-header">
+                <div class="stat-info">
+                    <h3><?php echo constant("stat_guard"); ?></h3>
+                    <div class="stat-value"><?php echo number_format($ir['guard']); ?></div>
+                    <span class="stat-rank">Rank #<?php echo $guardRank; ?></span>
+                </div>
+                <div class="stat-icon-large guard">
+                    <i class="fas fa-shield-alt"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar guard" style="width: <?php echo min(100, $ir['guard'] / 1000 * 100); ?>%;"></div>
+            </div>
+        </div>
+
+        <div class="stat-showcase-card labor">
+            <div class="stat-header">
+                <div class="stat-info">
+                    <h3><?php echo constant("stat_labor"); ?></h3>
+                    <div class="stat-value"><?php echo number_format($ir['labor']); ?></div>
+                    <span class="stat-rank">Rank #<?php echo $laborRank; ?></span>
+                </div>
+                <div class="stat-icon-large labor">
+                    <i class="fas fa-hammer"></i>
+                </div>
+            </div>
+            <div class="modern-progress">
+                <div class="modern-progress-bar labor" style="width: <?php echo min(100, $ir['labor'] / 1000 * 100); ?>%;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Training Section -->
+    <div class="training-section">
+        <h2><i class="fas fa-play-circle"></i> Start Training Session</h2>
+        
+        <?php if ($vipBenefits->isVIP()): ?>
+        <div class="alert alert-warning mb-3">
+            <i class="fas fa-crown"></i> <strong>VIP Training Bonus:</strong> 
+            You receive 25% bonus to all training gains! <?php echo $vipBenefits->getVIPBadge(); ?>
+        </div>
+        <?php endif; ?>
+        
+        <?php if ($ir['energy'] < 1): ?>
+        <div class="alert alert-warning">
+            <i class="fas fa-exclamation-triangle"></i> You don't have enough energy to train. 
+            <a href="temple.php?action=energy" class="alert-link">Refill your energy</a> or wait for it to regenerate.
+        </div>
+        <?php else: ?>
+        
+        <form method="post" action="gym.php" class="form-modern">
+            <input type="hidden" name="verf" value="<?php echo getCodeCSRF('gym_train'); ?>">
+            
+            <div class="form-group-modern">
+                <label for="stat">Select Training Focus</label>
+                <select name="stat" id="stat" class="form-control-modern">
+                    <option value="Strength"><?php echo constant("stat_strength"); ?> - Increases melee damage</option>
+                    <option value="Agility"><?php echo constant("stat_agility"); ?> - Improves dodge chance</option>
+                    <option value="Guard"><?php echo constant("stat_guard"); ?> - Reduces damage taken</option>
+                    <option value="Labor"><?php echo constant("stat_labor"); ?> - Boosts job income</option>
+                </select>
+            </div>
+            
+            <div class="form-group-modern">
+                <label for="amnt">Energy Investment (Available: <?php echo $ir['energy']; ?>)</label>
+                <input type="number" name="amnt" id="amnt" class="form-control-modern" 
+                       min="1" max="<?php echo $ir['energy']; ?>" 
+                       value="<?php echo min(10, $ir['energy']); ?>" required>
+            </div>
+            
+            <div class="quick-actions">
+                <button type="button" class="quick-action-btn" data-amount="1">1</button>
+                <button type="button" class="quick-action-btn" data-amount="5">5</button>
+                <button type="button" class="quick-action-btn" data-amount="10">10</button>
+                <button type="button" class="quick-action-btn" data-amount="25">25</button>
+                <button type="button" class="quick-action-btn" data-amount="50">50</button>
+                <button type="button" class="quick-action-btn" data-amount="100">100</button>
+                <button type="button" class="quick-action-btn" data-amount="<?php echo floor($ir['energy'] / 2); ?>">Half</button>
+                <button type="button" class="quick-action-btn" data-amount="<?php echo $ir['energy']; ?>">Max</button>
+            </div>
+            
+            <button type="submit" class="btn-train">
+                <i class="fas fa-dumbbell"></i> Begin Training
+            </button>
+        </form>
+        <?php endif; ?>
+    </div>
+
+    <!-- Info Cards -->
+    <div class="info-cards">
+        <div class="info-card">
+            <h4><i class="fas fa-lightbulb text-warning"></i> Training Tips</h4>
+            <p>Higher energy investments yield better training results. Balance your stats for optimal combat performance.</p>
+        </div>
+        
+        <div class="info-card">
+            <h4><i class="fas fa-clock text-info"></i> Energy Recovery</h4>
+            <p>Energy regenerates over time. You can also refill it instantly at the temple for a small fee.</p>
+        </div>
+        
+        <div class="info-card">
+            <h4><i class="fas fa-trophy text-success"></i> Stat Rankings</h4>
+            <p>Your rank shows how you compare to other players. Train regularly to climb the leaderboards!</p>
+        </div>
+    </div>
+</div>
+
+<!-- Load gym optimizer for better performance -->
+<script src="js/gym-optimizer.js" defer></script>
+
+<?php if (isset($_POST["stat"]) && isset($_POST["amnt"]) && isset($EnergyLeft)): ?>
+<script>
+// Refresh stats after successful training
+// Use window.onload to ensure all scripts are loaded
+window.addEventListener('load', function() {
+    // Call refreshStats if it exists (from modern-enhancements.js)
+    if (typeof window.refreshStats === 'function') {
+        console.log('Refreshing stats after training...');
+        setTimeout(function() {
+            window.refreshStats();
+        }, 1000);
+    } else {
+        console.warn('refreshStats function not found');
+    }
+});
+</script>
+<?php endif; ?>
+
+<?php
 $h->endpage();
+?>
